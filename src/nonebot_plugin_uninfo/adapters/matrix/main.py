@@ -28,10 +28,9 @@ from nonebot_plugin_uninfo.model import Member, MuteInfo, Role, Scene, SceneType
 
 class InfoFetcher(BaseInfoFetcher):
     def get_session_id(self, event: Event) -> str:
-        user_id = event.state_key if isinstance(event, RoomMemberEvent) and event.state_key else event.sender
-        if event.room_id and user_id:
-            return f"{event.room_id}:{user_id}"
-        return super().get_session_id(event)
+        if event.event_id:
+            return str(event.event_id)
+        raise ValueError("Matrix events without an event ID cannot be cached")
 
     def extract_user(self, data: dict) -> User:
         return User(
@@ -239,15 +238,45 @@ async def _base_data(event: Event, bot: Bot) -> dict:
         data["user_id"] = event.state_key
         if event.sender and str(event.sender) != event.state_key:
             data["operator"] = {**data, "user_id": str(event.sender)}
-    if not event.room_id or is_direct or bot._rooms.get(str(event.room_id)) != "join":
+    if not event.room_id or bot._rooms.get(str(event.room_id)) != "join":
         return data
     if not data["user_id"]:
         return data
     state = await bot.get_room_state(room_id=str(event.room_id))
-    room_permissions = _room_permissions(state.events)
-    data.update(_permission_data(data["user_id"], *room_permissions))
-    if "operator" in data:
-        data["operator"].update(_permission_data(data["operator"]["user_id"], *room_permissions))
+    room_state = {raw.type: raw for raw in state.events if raw.state_key == ""}
+    member_events = {raw.state_key: raw for raw in state.events if raw.type == "m.room.member" and raw.state_key}
+    room_name = room_state.get("m.room.name")
+    members = [
+        member
+        for user_id, member in member_events.items()
+        if member.content.get("membership") == "join" and user_id != str(bot.self_id)
+    ]
+    if is_direct:
+        if members:
+            data["room_name"] = members[0].content.get("displayname")
+    elif room_name:
+        data["room_name"] = room_name.content.get("name")
+
+    member_event = member_events.get(data["user_id"])
+    if isinstance(event, RoomMemberEvent) and event.state_key == data["user_id"]:
+        displayname = event.content.get("displayname")
+        avatar_url = event.content.get("avatar_url")
+    elif member_event:
+        displayname = member_event.content.get("displayname")
+        avatar_url = member_event.content.get("avatar_url")
+    else:
+        displayname = avatar_url = None
+    if displayname:
+        data["name"] = displayname
+        data["nick"] = displayname
+    if avatar_url:
+        data["avatar"] = _get_avatar_direct_link(str(avatar_url), bot)
+
+    if not is_direct:
+        room_permissions = _room_permissions(state.events)
+        data.update(_permission_data(data["user_id"], *room_permissions))
+        if "operator" in data:
+            data["operator"].update(_permission_data(data["operator"]["user_id"], *room_permissions))
     return data
 
 
@@ -287,11 +316,17 @@ def _member_from_state(event: Event | RawMatrixEvent, bot: Bot) -> Member | None
 async def _query_room_scene(bot: Bot, room_id: str, is_direct: bool) -> Scene:
     state = await bot.get_room_state(room_id=room_id)
     name = avatar = None
+    members = []
     for event in state.events:
         if event.type == "m.room.name":
             name = event.content.get("name")
         elif event.type == "m.room.avatar" and event.content.get("url"):
             avatar = _get_avatar_direct_link(str(event.content["url"]), bot)
+        elif event.type == "m.room.member" and event.content.get("membership") == "join":
+            if event.state_key and event.state_key != str(bot.self_id):
+                members.append(event)
+    if is_direct and members:
+        name = members[0].content.get("displayname")
     return Scene(
         id=room_id,
         name=name,
@@ -310,18 +345,12 @@ async def _(bot: Bot, event: RoomMemberEvent):
     base = await _base_data(event, bot)
     displayname = event.content.get("displayname")
     avatar_url = event.content.get("avatar_url")
-    base["name"] = displayname
-    base["nick"] = displayname
+    if displayname:
+        base["name"] = displayname
+        base["nick"] = displayname
     if avatar_url:
         base["avatar"] = _get_avatar_direct_link(str(avatar_url), bot)
 
-    if event.state_key and str(event.sender or "") != event.state_key:
-        base["operator"] = {
-            "user_id": str(event.sender or ""),
-            "room_id": base.get("room_id"),
-            "is_direct": base["is_direct"],
-        }
-        base["user_id"] = event.state_key
     return base
 
 
