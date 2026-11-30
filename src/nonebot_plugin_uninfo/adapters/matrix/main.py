@@ -1,4 +1,5 @@
 from collections.abc import AsyncGenerator
+from datetime import timedelta
 from urllib.parse import quote
 
 from nonebot.adapters.matrix.api.model import RawMatrixEvent
@@ -22,10 +23,16 @@ from nonebot.adapters.matrix.event import (
 from nonebot_plugin_uninfo.constraint import SupportAdapter, SupportScope
 from nonebot_plugin_uninfo.fetch import BasicInfo
 from nonebot_plugin_uninfo.fetch import InfoFetcher as BaseInfoFetcher
-from nonebot_plugin_uninfo.model import Member, Scene, SceneType, User
+from nonebot_plugin_uninfo.model import Member, MuteInfo, Role, Scene, SceneType, User
 
 
 class InfoFetcher(BaseInfoFetcher):
+    def get_session_id(self, event: Event) -> str:
+        user_id = event.state_key if isinstance(event, RoomMemberEvent) and event.state_key else event.sender
+        if event.room_id and user_id:
+            return f"{event.room_id}:{user_id}"
+        return super().get_session_id(event)
+
     def extract_user(self, data: dict) -> User:
         return User(
             id=data["user_id"],
@@ -54,6 +61,7 @@ class InfoFetcher(BaseInfoFetcher):
                     user,
                     nick=data.get("nick"),
                     roles=data.get("roles", []),
+                    mute=data.get("mute"),
                 )
             return Member(
                 User(
@@ -63,6 +71,7 @@ class InfoFetcher(BaseInfoFetcher):
                 ),
                 nick=data.get("nick"),
                 roles=data.get("roles", []),
+                mute=data.get("mute"),
             )
         return None
 
@@ -116,7 +125,13 @@ class InfoFetcher(BaseInfoFetcher):
         members = await bot.get_room_members(room_id=parent_scene_id, membership="join")
         for event in members.chunk:
             if str(event.state_key or "") == user_id:
-                return _member_from_state(event, bot)
+                member = _member_from_state(event, bot)
+                if member:
+                    state = await bot.get_room_state(room_id=parent_scene_id)
+                    member_info = _permission_data(user_id, *_room_permissions(state.events))
+                    member.roles = member_info["roles"]
+                    member.mute = member_info["mute"]
+                return member
         return None
 
     async def query_users(self, bot: Bot) -> AsyncGenerator[User, None]:
@@ -162,16 +177,57 @@ class InfoFetcher(BaseInfoFetcher):
         ):
             return
         members = await bot.get_room_members(room_id=parent_scene_id, membership="join")
+        state = await bot.get_room_state(room_id=parent_scene_id)
+        room_permissions = _room_permissions(state.events)
         for event in members.chunk:
             member = _member_from_state(event, bot)
             if member:
+                member_info = _permission_data(member.id, *room_permissions)
+                member.roles = member_info["roles"]
+                member.mute = member_info["mute"]
                 yield member
 
 
 fetcher = InfoFetcher(SupportAdapter.matrix)
 
 
-def _base_data(event: Event, bot: Bot) -> dict:
+def _room_permissions(events: list[RawMatrixEvent]) -> tuple[dict, int, set[str]]:
+    state = {event.type: event for event in events if event.state_key == ""}
+    power_event = state.get("m.room.power_levels")
+    power = power_event.content if power_event else {}
+    create = state.get("m.room.create")
+    creators: set[str] = set()
+    if create:
+        version = create.content.get("room_version", "1")
+        if version.isdecimal() and int(version) >= 12:
+            creators = {str(create.sender), *create.content.get("additional_creators", [])}
+        elif power_event is None and create.sender:
+            # Before v12, only a missing power-level event grants the creator level 100.
+            power = {"users": {str(create.sender): 100}}
+    event_type = "m.room.encrypted" if "m.room.encryption" in state else "m.room.message"
+    required = int(power.get("events", {}).get(event_type, power.get("events_default", 0)))
+    return power, required, creators
+
+
+def _permission_data(user_id: str, power: dict, required: int, creators: set[str]) -> dict:
+    if user_id in creators:
+        # Uninfo requires an integer; this is a display/sorting sentinel, not a permission limit.
+        role = Role("OWNER", 2**53 - 1, "Creator")
+        muted = False
+    else:
+        level = int(power.get("users", {}).get(user_id, power.get("users_default", 0)))
+        if level >= 100:
+            role = Role("ADMINISTRATOR", level, "Administrator")
+        elif level >= 50:
+            role = Role("MODERATOR", level, "Moderator")
+        else:
+            role = Role("MEMBER", level, "User")
+        muted = level < required
+    # Matrix has no mute expiry; one year is a placeholder, not a server-provided duration.
+    return {"roles": [role], "mute": MuteInfo(muted=muted, duration=timedelta(days=365))}
+
+
+async def _base_data(event: Event, bot: Bot) -> dict:
     is_direct = event.room_id is not None and str(event.room_id) in bot.direct_rooms
     data = {
         "user_id": str(event.sender or ""),
@@ -179,6 +235,19 @@ def _base_data(event: Event, bot: Bot) -> dict:
     }
     if event.room_id:
         data["room_id"] = str(event.room_id)
+    if isinstance(event, (RoomMemberEvent, InviteEvent, LeaveEvent)) and event.state_key:
+        data["user_id"] = event.state_key
+        if event.sender and str(event.sender) != event.state_key:
+            data["operator"] = {**data, "user_id": str(event.sender)}
+    if not event.room_id or is_direct or bot._rooms.get(str(event.room_id)) != "join":
+        return data
+    if not data["user_id"]:
+        return data
+    state = await bot.get_room_state(room_id=str(event.room_id))
+    room_permissions = _room_permissions(state.events)
+    data.update(_permission_data(data["user_id"], *room_permissions))
+    if "operator" in data:
+        data["operator"].update(_permission_data(data["operator"]["user_id"], *room_permissions))
     return data
 
 
@@ -233,12 +302,12 @@ async def _query_room_scene(bot: Bot, room_id: str, is_direct: bool) -> Scene:
 
 @fetcher.supply
 async def _(bot: Bot, event: RoomMessageEvent | EncryptedRoomEvent):
-    return _base_data(event, bot)
+    return await _base_data(event, bot)
 
 
 @fetcher.supply
 async def _(bot: Bot, event: RoomMemberEvent):
-    base = _base_data(event, bot)
+    base = await _base_data(event, bot)
     displayname = event.content.get("displayname")
     avatar_url = event.content.get("avatar_url")
     base["name"] = displayname
@@ -258,17 +327,17 @@ async def _(bot: Bot, event: RoomMemberEvent):
 
 @fetcher.supply
 async def _(bot: Bot, event: ReactionEvent):
-    return _base_data(event, bot)
+    return await _base_data(event, bot)
 
 
 @fetcher.supply
 async def _(bot: Bot, event: RedactionEvent):
-    return _base_data(event, bot)
+    return await _base_data(event, bot)
 
 
 @fetcher.supply
 async def _(bot: Bot, event: InviteEvent):
-    base = _base_data(event, bot)
+    base = await _base_data(event, bot)
     if event.state_key:
         base["user_id"] = event.state_key
     return base
@@ -276,7 +345,7 @@ async def _(bot: Bot, event: InviteEvent):
 
 @fetcher.supply
 async def _(bot: Bot, event: LeaveEvent):
-    base = _base_data(event, bot)
+    base = await _base_data(event, bot)
     if event.state_key and str(event.sender or "") != event.state_key:
         base["user_id"] = event.state_key
     return base
@@ -285,9 +354,9 @@ async def _(bot: Bot, event: LeaveEvent):
 @fetcher.supply_wildcard
 async def _(bot: Bot, event: Event):
     if isinstance(event, (CryptoEvent, ReceiptEvent, TypingEvent, SyncMetaEvent)):
-        return _base_data(event, bot)
+        return await _base_data(event, bot)
     if isinstance(event, UnknownRoomEvent):
-        base = _base_data(event, bot)
+        base = await _base_data(event, bot)
         if event.type == "m.room.name":
             base["room_name"] = event.content.get("name")
         elif event.type == "m.room.avatar":
@@ -295,4 +364,4 @@ async def _(bot: Bot, event: Event):
             if avatar_url:
                 base["room_avatar"] = _get_avatar_direct_link(str(avatar_url), bot)
         return base
-    return _base_data(event, bot)
+    return await _base_data(event, bot)
