@@ -106,4 +106,5 @@ dev = [
     "nonebot-adapter-efchat>=0.1.9.post2",
     "nonebot-adapter-bilibili-live>=0.2.6",
     "nonebot-adapter-yunhu>=0.2.0",
+    "nonebot-adapter-matrix>=0.4.1",
 ]
