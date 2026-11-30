@@ -2,6 +2,7 @@ from typing import Any
 
 from nonebot.adapters.yunhu import Bot
 from nonebot.adapters.yunhu.event import (
+    A2UIButtonReportNoticeEvent,
     BotFollowedNoticeEvent,
     BotUnfollowedNoticeEvent,
     ButtonReportNoticeEvent,
@@ -10,6 +11,7 @@ from nonebot.adapters.yunhu.event import (
     GroupMessageEvent,
     InstructionMessageEvent,
     PrivateMessageEvent,
+    ShortcutMenuNoticeEvent,
     TipNoticeEvent,
 )
 from nonebot.compat import model_dump
@@ -23,6 +25,7 @@ from nonebot_plugin_uninfo.model import Member, Role, Scene, SceneType, User
 ROLES = {
     "owner": ("OWNER", 100),
     "administrator": ("ADMINISTRATOR", 10),
+    "admin": ("ADMINISTRATOR", 10),
     "member": ("MEMBER", 1),
     "unknown": ("UNKNOWN", 0),
 }
@@ -47,11 +50,10 @@ class InfoFetcher(BaseInfoFetcher):
         return Scene(id=data["userId"], type=SceneType.PRIVATE, name=data["nickname"], avatar=data["avatarUrl"])
 
     def extract_member(self, data: dict[str, Any], user: User | None) -> Member | None:
-        if user:
-            return Member(user, roles=[Role(*ROLES[data["role"]], data["role"])] if "role" in data else [])
-        return Member(
-            self.extract_user(data), roles=[Role(*ROLES[data["role"]], data["role"])] if "role" in data else []
-        )
+        roles = []
+        if role := data.get("role"):
+            roles = [Role(*ROLES.get(role, ROLES["unknown"]), role)]
+        return Member(user or self.extract_user(data), nick=data.get("groupNickname") or None, roles=roles)
 
     async def query_user(self, bot: Bot, user_id: str):
         data = await bot.get_user_info(user_id=user_id)
@@ -81,11 +83,37 @@ class InfoFetcher(BaseInfoFetcher):
     def query_users(self, bot: Bot):
         raise NotImplementedError
 
-    def query_scenes(self, bot: Bot, scene_type: SceneType | None = None, *, parent_scene_id: str | None = None):
-        raise NotImplementedError
+    async def query_scenes(self, bot: Bot, scene_type: SceneType | None = None, *, parent_scene_id: str | None = None):
+        if scene_type not in (None, SceneType.GROUP):
+            return
+        page, count = 1, 0
+        while True:
+            resp = await bot.get_bot_groups(page=page, size=100)
+            if not resp.data or not resp.data.list:
+                return
+            for group in resp.data.list:
+                yield self.extract_scene(model_dump(group))
+            count += len(resp.data.list)
+            if count >= resp.data.total:
+                return
+            page += 1
 
-    def query_members(self, bot: Bot, scene_type: SceneType, parent_scene_id: str):
-        raise NotImplementedError
+    async def query_members(self, bot: Bot, scene_type: SceneType, parent_scene_id: str):
+        if scene_type != SceneType.GROUP:
+            return
+        page, count = 1, 0
+        while True:
+            resp = await bot.get_group_members(parent_scene_id, page=page, size=100)
+            if not resp.data or not resp.data.list:
+                return
+            for member in resp.data.list:
+                data = model_dump(member)
+                data["role"] = data.pop("userLevel", None)
+                yield self.extract_member(data, None)
+            count += len(resp.data.list)
+            if count >= resp.data.total:
+                return
+            page += 1
 
     def supply_self(self, bot: Bot) -> BasicInfo:
         return {
@@ -152,6 +180,7 @@ async def _(bot: Bot, event: InstructionMessageEvent):
         "userId": event.event.sender.senderId,
         "nickname": event.event.sender.senderNickname,
         "avatarUrl": event.event.sender.senderAvatarUrl,
+        "role": event.event.sender.senderUserLevel if group_info else None,
         "groupId": group_info.get("groupId"),
         "name": group_info.get("name"),
         "groupAvatarUrl": group_info.get("groupAvatarUrl"),
@@ -213,39 +242,45 @@ async def _(bot: Bot, event: TipNoticeEvent):
     }
 
 
-@fetcher.supply
-async def _(bot: Bot, event: ButtonReportNoticeEvent):
-    try:
-        if event.event.chatType == "group":
-            group = await bot.get_group_info(event.event.chatId)
+async def _interaction_info(bot: Bot, user_id: str, chat_type: str, chat_id: str) -> dict[str, Any]:
+    """按钮 / 快捷菜单 / A2UI 等交互事件不包含用户资料, 需额外查询"""
+    group_info: dict[str, Any] = {}
+    if chat_type == "group":
+        try:
+            group = await bot.get_group_info(chat_id)
             if g := group.data:
                 group_info = {
                     "name": g.group.name,
                     "groupAvatarUrl": g.group.avatarUrl,
-                    "groupId": event.event.chatId,
+                    "groupId": chat_id,
                 }
-            else:
-                group_info = {}
-        else:
-            group_info = {}
-    except ActionFailed:
-        group_info = {}
+        except ActionFailed:
+            pass
+    user_info: dict[str, Any] = {}
     try:
-        user = await bot.get_user_info(event.event.userId)
+        user = await bot.get_user_info(user_id)
         if u := user.data:
             user_info = {
                 "nickname": u.user.nickname,
                 "avatarUrl": u.user.avatarUrl,
             }
-        else:
-            user_info = {}
     except ActionFailed:
-        user_info = {}
+        pass
     return {
-        "userId": event.event.userId,
+        "userId": user_id,
         "nickname": user_info.get("nickname"),
         "avatarUrl": user_info.get("avatarUrl"),
         "groupId": group_info.get("groupId"),
         "name": group_info.get("name"),
         "groupAvatarUrl": group_info.get("groupAvatarUrl"),
     }
+
+
+@fetcher.supply
+async def _(bot: Bot, event: ButtonReportNoticeEvent):
+    return await _interaction_info(bot, event.event.userId, event.event.chatType, event.event.chatId)
+
+
+@fetcher.supply
+async def _(bot: Bot, event: ShortcutMenuNoticeEvent | A2UIButtonReportNoticeEvent):
+    return await _interaction_info(bot, event.event.userId, event.event.chatType, event.event.chatId)
