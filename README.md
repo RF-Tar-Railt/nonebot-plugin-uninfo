@@ -167,6 +167,7 @@ async def inspect(session: Uninfo):
 - [x] Kritor
 - [x] Mirai
 - [ ] Tailchat
+- [x] Matrix
 - [x] Mail
 - [x] WXMP
 - [ ] heybox
