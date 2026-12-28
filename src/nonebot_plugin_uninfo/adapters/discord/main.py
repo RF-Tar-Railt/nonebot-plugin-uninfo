@@ -36,6 +36,7 @@ from nonebot.adapters.discord.event import (
     GuildMessageUpdateEvent,
     GuildUpdateEvent,
     InteractionCreateEvent,
+    MessageEvent,
 )
 
 from nonebot_plugin_uninfo.constraint import SupportAdapter, SupportScope
@@ -84,6 +85,12 @@ async def _handle_roles(bot: Bot, guild_id: str, roles: list[Snowflake]):
 
 
 class InfoFetcher(BaseInfoFetcher):
+    def get_session_id(self, event: Event) -> str:
+        if isinstance(event, MessageEvent):
+            # Discord's message session ID only identifies the author.
+            return f"{event.channel_id}_{event.author.id}"
+        return super().get_session_id(event)
+
     def extract_user(self, data):
         return User(
             id=data["user_id"],
