@@ -28,7 +28,7 @@ class InfoFetcher(metaclass=ABCMeta):
         self.adapter = adapter
         self.endpoint: dict[type[Event], Callable[[Bot, Event], Awaitable[dict]]] = {}
         self.wildcard: Callable[[Bot, Event], Awaitable[dict]] | None = None
-        self.session_cache: dict[str, Session] = {}
+        self.session_cache: dict[tuple[str, str], Session] = {}
         self._timertasks = []
         self._user_cache: defaultdict[str, dict[str, User]] = defaultdict(dict)
         self._scene_cache: defaultdict[str, dict[tuple[int, str, str | None], Scene]] = defaultdict(dict)
@@ -89,12 +89,11 @@ class InfoFetcher(metaclass=ABCMeta):
 
     async def fetch(self, bot: Bot, event: Event) -> Session:
         try:
-            sess_id = self.get_session_id(event)
+            cache_key = (bot.self_id, self.get_session_id(event)) if conf.uninfo_cache else None
         except ValueError:
-            pass
-        else:
-            if sess_id in self.session_cache:
-                return self.session_cache[sess_id]
+            cache_key = None
+        if cache_key is not None and cache_key in self.session_cache:
+            return self.session_cache[cache_key]
         func = None
         for t in event.__class__.__mro__[:-1]:
             func = self.endpoint.get(t)
@@ -112,11 +111,10 @@ class InfoFetcher(metaclass=ABCMeta):
                 raise NotImplementedError(f"Event {type(event)} not supported yet")
         except NotImplementedError:
             raise NotImplementedError(f"Event {type(event)} not supported yet") from None
-        if conf.uninfo_cache:
+        if cache_key is not None:
+            self.session_cache[cache_key] = sess
+            asyncio.get_running_loop().call_later(conf.uninfo_cache_expire, self.session_cache.pop, cache_key, None)
             try:
-                sess_id = self.get_session_id(event)
-                self.session_cache[sess_id] = sess
-                asyncio.get_running_loop().call_later(conf.uninfo_cache_expire, self.session_cache.pop, sess_id, None)
                 key1 = sess.user.id
                 self._user_cache[bot.self_id][key1] = sess.user
                 asyncio.get_running_loop().call_later(
