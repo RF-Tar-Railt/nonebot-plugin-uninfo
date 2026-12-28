@@ -334,9 +334,11 @@ async def _(bot: Bot, event: Event):
             base["guild_avatar"] = guild.icon
             channel = await bot.get_channel(channel_id=event.channel_id)
             base["channel_name"] = channel.name
-            base["channel_type"] = -1 if isinstance(event, DirectMessageCreateEvent) else channel.type
+            base["channel_type"] = channel.type
         except ActionFailed:
             pass
+        if isinstance(event, DirectMessageCreateEvent):
+            base["channel_type"] = -1
         return base
     if isinstance(event, MessageDeleteEvent):
         message_event = event.message
@@ -362,9 +364,11 @@ async def _(bot: Bot, event: Event):
             base["guild_avatar"] = guild.icon
             channel = await bot.get_channel(channel_id=message_event.channel_id)
             base["channel_name"] = channel.name
-            base["channel_type"] = -1 if isinstance(event, DirectMessageDeleteEvent) else channel.type
+            base["channel_type"] = channel.type
         except ActionFailed:
             pass
+        if isinstance(event, DirectMessageDeleteEvent):
+            base["channel_type"] = -1
         base["operator"] = {
             "user_id": event.op_user.id,
             "name": event.op_user.username or "",
