@@ -203,7 +203,7 @@ async def _(bot: Bot, event: PrivateMessageEvent | PrivateEditedMessageEvent):
 
 
 @fetcher.supply
-async def _(bot: Bot, event: GroupMessageEvent | GroupEditedMessageEvent):
+async def _(bot: Bot, event: GroupMessageEvent):
     base = await _supply_userdata(bot, event.from_)
     base["chat_id"] = str(event.chat.id)
     base["chat_name"] = event.chat.title
@@ -216,7 +216,36 @@ async def _(bot: Bot, event: GroupMessageEvent | GroupEditedMessageEvent):
 
 
 @fetcher.supply
-async def _(bot: Bot, event: ForumTopicMessageEvent | ForumTopicEditedMessageEvent):
+async def _(bot: Bot, event: GroupEditedMessageEvent):
+    assert event.from_ is not None
+    base = await _supply_userdata(bot, event.from_)
+    base["chat_id"] = str(event.chat.id)
+    base["chat_name"] = event.chat.title
+    try:
+        member = await bot.get_chat_member(chat_id=event.chat.id, user_id=event.from_.id)
+        base["role"] = member.status
+    except ActionFailed:
+        pass
+    return base
+
+
+@fetcher.supply
+async def _(bot: Bot, event: ForumTopicMessageEvent):
+    base = await _supply_userdata(bot, event.from_)
+    base["chat_id"] = str(event.chat.id)
+    base["chat_name"] = event.chat.title
+    base["thread_id"] = str(event.message_thread_id)
+    try:
+        member = await bot.get_chat_member(chat_id=event.chat.id, user_id=event.from_.id)
+        base["role"] = member.status
+    except ActionFailed:
+        pass
+    return base
+
+
+@fetcher.supply
+async def _(bot: Bot, event: ForumTopicEditedMessageEvent):
+    assert event.from_ is not None
     base = await _supply_userdata(bot, event.from_)
     base["chat_id"] = str(event.chat.id)
     base["chat_name"] = event.chat.title
