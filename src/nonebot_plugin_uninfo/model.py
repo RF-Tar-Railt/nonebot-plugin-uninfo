@@ -1,9 +1,8 @@
+import json
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from enum import IntEnum
-import json
-from typing import Any, Optional, TypedDict, TypeVar
-from typing_extensions import Required
+from typing import Any, Optional, Required, TypedDict, TypeVar
 
 from nonebot.compat import DEFAULT_CONFIG, PYDANTIC_V2
 

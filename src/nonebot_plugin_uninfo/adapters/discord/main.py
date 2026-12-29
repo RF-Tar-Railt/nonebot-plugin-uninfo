@@ -4,8 +4,8 @@ from nonebot.adapters.discord import Bot, is_not_unset, is_unset
 from nonebot.adapters.discord.api.model import Channel as DiscordChannel
 from nonebot.adapters.discord.api.model import Guild, GuildMember, Snowflake
 from nonebot.adapters.discord.api.model import User as DiscordUser
-from nonebot.adapters.discord.api.types import ChannelType as DiscordChannelType
 from nonebot.adapters.discord.api.types import UNSET
+from nonebot.adapters.discord.api.types import ChannelType as DiscordChannelType
 from nonebot.adapters.discord.event import (
     ChannelCreateEvent,
     ChannelDeleteEvent,

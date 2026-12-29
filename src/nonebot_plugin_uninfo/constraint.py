@@ -1,16 +1,8 @@
-import sys
+from enum import StrEnum
 
 from nonebot.utils import logger_wrapper
 
 log = logger_wrapper("Plugin-Uninfo")
-
-if sys.version_info >= (3, 11):
-    from enum import Enum, StrEnum
-else:
-    from enum import Enum
-
-    class StrEnum(str, Enum):
-        pass
 
 
 class SupportAdapter(StrEnum):
@@ -121,7 +113,7 @@ class SupportScope(StrEnum):
         }.get(platform, SupportScope.satori_other)
 
 
-class SupportAdapterModule(str, Enum):
+class SupportAdapterModule(StrEnum):
     """支持的适配器的模块路径"""
 
     bililive = "nonebot.adapters.bilibili_live"

@@ -1,6 +1,7 @@
 from datetime import datetime
 
 from nonebot.adapters.milky import Bot
+from nonebot.adapters.milky.event import Event as MilkyEvent
 from nonebot.adapters.milky.event import (
     FriendMessageEvent,
     FriendNudgeEvent,
@@ -17,7 +18,6 @@ from nonebot.adapters.milky.event import (
     MessageRecallEvent,
     TempMessageEvent,
 )
-from nonebot.adapters.milky.event import Event as MilkyEvent
 from nonebot.exception import ActionFailed
 from nonebot.internal.adapter import Event
 
