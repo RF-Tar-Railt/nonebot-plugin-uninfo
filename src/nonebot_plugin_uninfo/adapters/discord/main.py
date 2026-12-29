@@ -2,7 +2,7 @@ from datetime import timedelta
 
 from nonebot.adapters.discord import Bot, is_not_unset, is_unset
 from nonebot.adapters.discord.api.model import Channel as DiscordChannel
-from nonebot.adapters.discord.api.model import GuildMember, Snowflake
+from nonebot.adapters.discord.api.model import Guild, GuildMember, Snowflake
 from nonebot.adapters.discord.api.model import User as DiscordUser
 from nonebot.adapters.discord.api.types import ChannelType as DiscordChannelType
 from nonebot.adapters.discord.api.types import UNSET
@@ -63,25 +63,19 @@ def avatar_url(id: str, avatar: str):
     return f"{BASE_URL}avatars/{id}/{avatar}.png?size=1024"
 
 
-async def _handle_roles(bot: Bot, guild_id: str, roles: list[Snowflake]):
-    if not roles:
-        return [Role("MEMBER", 1, "member")]
-    res = []
-    resp = await bot.get_guild_roles(guild_id=int(guild_id))
+async def _handle_roles(bot: Bot, guild: Guild, user_id: Snowflake, roles: list[Snowflake]):
+    res = [Role("OWNER", 100, "owner")] if user_id == guild.owner_id else []
+    resp = await bot.get_guild_roles(guild_id=guild.id) if roles else []
     for role in resp:
         if role.id not in roles:
             continue
         perm = int(role.permissions)
         if perm & (1 << 3) == (1 << 3):
-            if perm & (1 << 5) == (1 << 5):
-                res.append(("OWNER", 100, role.name))
-            res.append(("ADMINISTRATOR", 10, role.name))
+            res.append(Role("ADMINISTRATOR", 10, role.name))
         if perm & (1 << 4) == (1 << 4):
-            res.append(("CHANNEL_ADMINISTRATOR", 9, role.name))
-        res.append((str(role.id), 1, role.name))
-    if not res:
-        return [Role("MEMBER", 1, "member")]
-    return [Role(*r) for r in res]
+            res.append(Role("CHANNEL_ADMINISTRATOR", 9, role.name))
+        res.append(Role(str(role.id), 1, role.name))
+    return res or [Role("MEMBER", 1, "member")]
 
 
 class InfoFetcher(BaseInfoFetcher):
@@ -198,6 +192,7 @@ class InfoFetcher(BaseInfoFetcher):
 
         member = await bot.get_guild_member(guild_id=int(guild_id), user_id=int(user_id))
         if isinstance(member.user, DiscordUser):
+            guild = await bot.get_guild(guild_id=int(guild_id))
             user = User(
                 id=str(member.user.id),
                 name=member.user.username,
@@ -206,7 +201,7 @@ class InfoFetcher(BaseInfoFetcher):
             return Member(
                 user=user,
                 nick="" if member.nick is UNSET else member.nick,
-                roles=await _handle_roles(bot, guild_id, member.roles),
+                roles=await _handle_roles(bot, guild, member.user.id, member.roles),
                 joined_at=member.joined_at,
                 mute=None if member.mute is UNSET else MuteInfo(muted=member.mute, duration=timedelta(60)),
             )
@@ -252,6 +247,7 @@ class InfoFetcher(BaseInfoFetcher):
     async def query_members(self, bot: Bot, scene_type: SceneType, parent_scene_id: str):
         guild_id = parent_scene_id
 
+        guild = await bot.get_guild(guild_id=int(guild_id))
         members = await bot.list_guild_members(guild_id=int(guild_id), limit=100)
         while members:
             for member in members:
@@ -266,7 +262,7 @@ class InfoFetcher(BaseInfoFetcher):
                 yield Member(
                     user=user,
                     nick="" if member.nick is UNSET else member.nick,
-                    roles=await _handle_roles(bot, guild_id, member.roles),
+                    roles=await _handle_roles(bot, guild, member.user.id, member.roles),
                     joined_at=member.joined_at,
                     mute=None if member.mute is UNSET else MuteInfo(muted=member.mute, duration=timedelta(60)),
                 )
@@ -314,6 +310,7 @@ async def _(bot: Bot, event: InteractionCreateEvent):
         "guild_id": str(event.guild_id),
         "guild_name": guild_info.name,
         "guild_avatar": guild_info.icon,
+        "roles": await _handle_roles(bot, guild_info, event.member.user.id, event.member.roles),
     }
     if isinstance(event.channel, DiscordChannel):
         base |= {
@@ -360,19 +357,14 @@ async def _(
             "channel_type": CHANNEL_TYPE.get(channel.type, SceneType.CHANNEL_TEXT),
             "channel_avatar": channel.icon,
         }
-        if isinstance(event.member, GuildMember):
-            base |= {
-                "nickname": event.member.nick or event.author.username,
-                "roles": await _handle_roles(bot, str(event.guild_id), event.member.roles),
-                "joined_at": event.member.joined_at,
-            }
-        else:
+        member = event.member
+        if not isinstance(member, GuildMember):
             member = await bot.get_guild_member(guild_id=event.guild_id, user_id=event.author.id)
-            base |= {
-                "nickname": member.nick or event.author.username,
-                "roles": await _handle_roles(bot, str(event.guild_id), member.roles),
-                "joined_at": member.joined_at,
-            }
+        base |= {
+            "nickname": member.nick or event.author.username,
+            "roles": await _handle_roles(bot, guild, event.author.id, member.roles),
+            "joined_at": member.joined_at,
+        }
     return base
 
 
@@ -448,7 +440,7 @@ async def _(
         member = await bot.get_guild_member(guild_id=event.guild_id, user_id=event.user_id)
         base |= {
             "nickname": member.nick or user.username,
-            "roles": await _handle_roles(bot, str(event.guild_id), member.roles),
+            "roles": await _handle_roles(bot, guild, event.user_id, member.roles),
             "joined_at": member.joined_at,
         }
     return base
@@ -526,11 +518,11 @@ async def _(bot: Bot, event: Event):
             "name": event.user.username,
             "nickname": event.nick or "",
             "avatar": event.avatar or event.user.avatar,
-            "roles": await _handle_roles(bot, str(event.guild_id), event.roles),
             "joined_at": event.joined_at,
         }
         guild = await bot.get_guild(guild_id=int(event.guild_id))
         base |= {
+            "roles": await _handle_roles(bot, guild, event.user.id, event.roles),
             "guild_id": str(event.guild_id),
             "guild_name": guild.name,
             "guild_avatar": guild.icon,
@@ -542,11 +534,11 @@ async def _(bot: Bot, event: Event):
             "name": event.user.username,
             "nickname": event.nick or "",
             "avatar": event.user.avatar,
-            "roles": await _handle_roles(bot, str(event.guild_id), event.roles),
             "joined_at": event.joined_at,
         }
         guild = await bot.get_guild(guild_id=int(event.guild_id))
         base |= {
+            "roles": await _handle_roles(bot, guild, event.user.id, event.roles),
             "guild_id": str(event.guild_id),
             "guild_name": guild.name,
             "guild_avatar": guild.icon,

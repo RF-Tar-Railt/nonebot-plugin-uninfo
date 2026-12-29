@@ -233,10 +233,10 @@ async def _handle_roles(bot: Bot, guild_id: str, channel_id: str | None, roles: 
             continue
         try:
             perm = await bot.get_channel_roles_permissions(channel_id=channel_id, role_id=role)
-            if perm.permissions & 0b10 == 0b10:
-                res.append(("MEMBER", perm.permissions, roles_info.get(role, "成员")))
-            else:
+            if perm.permissions & 0b10:
                 res.append(("CHANNEL_ADMINISTRATOR", perm.permissions, roles_info.get(role, "子频道管理员")))
+            else:
+                res.append(("MEMBER", perm.permissions, roles_info.get(role, "成员")))
         except ActionFailed:
             res.append(("MEMBER", 1, roles_info.get(role, "成员")))
     if not res:
