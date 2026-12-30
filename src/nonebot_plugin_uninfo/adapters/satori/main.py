@@ -25,6 +25,21 @@ ROLES = {
 
 
 class InfoFetcher(BaseInfoFetcher):
+    def get_session_id(self, event: Event) -> str:
+        # Private chats share one session id for both peers. Message-deleted /
+        # message-updated events use the original author as event.user, which
+        # may be the bot; include the user id so that cache entries for the bot
+        # and the human peer are not mixed (see issue #39).
+        base = super().get_session_id(event)
+        user = getattr(event, "user", None)
+        user_id = getattr(user, "id", None) if user is not None else None
+        if user_id is None:
+            try:
+                user_id = event.get_user_id()
+            except Exception:
+                return base
+        return f"{base}_{user_id}"
+
     def extract_user(self, data):
         return User(
             id=data["user_id"],
